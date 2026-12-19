@@ -10,7 +10,8 @@
 
   const DEFAULTS = {
     recordComment: true,
-    recordVideo: true
+    recordVideo: true,
+    revealBlockedComments: false
   };
 
   // DOM
@@ -311,6 +312,7 @@
   const advEl = {
     recordComment: document.getElementById('adv-record-comment'),
     recordVideo: document.getElementById('adv-record-video'),
+    revealBlockedComments: document.getElementById('adv-reveal-blocked-comments'),
     save: document.getElementById('adv-save'),
     reset: document.getElementById('adv-reset'),
     hint: document.getElementById('adv-hint')
@@ -319,12 +321,14 @@
   function fillAdvForm(cfg) {
     if (advEl.recordComment) advEl.recordComment.checked = cfg.recordComment !== false;
     if (advEl.recordVideo) advEl.recordVideo.checked = cfg.recordVideo !== false;
+    if (advEl.revealBlockedComments) advEl.revealBlockedComments.checked = cfg.revealBlockedComments === true;
   }
 
   function readAdvForm() {
     return {
       recordComment: advEl.recordComment ? advEl.recordComment.checked : true,
-      recordVideo: advEl.recordVideo ? advEl.recordVideo.checked : true
+      recordVideo: advEl.recordVideo ? advEl.recordVideo.checked : true,
+      revealBlockedComments: advEl.revealBlockedComments ? advEl.revealBlockedComments.checked : false
     };
   }
 
@@ -348,7 +352,7 @@
         await BilibanStorage.setAdvancedSettings(cfg);
       }
       if (advEl.hint) {
-        advEl.hint.textContent = '✅ 已保存，采集端即时生效';
+        advEl.hint.textContent = '✅ 已保存，即时生效';
         advEl.hint.style.color = '#7ecb20';
       }
     } catch (e) {

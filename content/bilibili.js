@@ -7,6 +7,10 @@
   'use strict';
 
   let blockedUids = new Set();
+  // 高级设置：评论区保留被屏蔽的评论（折叠为提示，点击查看）而非删除
+  let revealBlockedComments = false;
+  // 启用分组中 UID -> 分组名列表，用于折叠提示中显示「因哪个分组隐藏」
+  let groupNamesByUid = new Map();
   const DONE = '__biban_done';
 
   const CARD_SELECTORS = [
@@ -56,6 +60,24 @@
 .biliban-picker-btn.primary{background:#fb7299;border-color:#fb7299;color:white;font-weight:600}
 .biliban-picker-btn.primary:hover{background:#e6608a;color:white}`;
 
+  // 被屏蔽评论的折叠提示样式（注入到评论区 Shadow DOM 内部）
+  const REVEAL_CSS = `:host(.biliban-comment-collapsed) *:not(.biliban-reveal-notice):not(.biliban-reveal-notice *){display:none!important}
+.biliban-reveal-notice{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0;padding:8px 12px;border:1px dashed #d9d9d9;border-radius:8px;background:#fafafa;color:#888;font-size:12px;line-height:1.5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;box-sizing:border-box;cursor:pointer;user-select:none;transition:border-color 0.15s,background 0.15s}
+.biliban-reveal-notice:hover{border-color:#fb7299}
+.biliban-reveal-notice .biliban-reveal-icon{flex-shrink:0;font-size:13px}
+.biliban-reveal-notice .biliban-reveal-text{flex:1;min-width:0;word-break:break-word}
+.biliban-reveal-notice .biliban-reveal-group{color:#fb7299;font-weight:600}
+.biliban-reveal-notice .biliban-reveal-toggle{flex-shrink:0;border:1px solid #ddd;border-radius:4px;background:#fff;color:#666;font-size:12px;line-height:1.4;padding:2px 10px;cursor:pointer;white-space:nowrap;transition:all 0.15s}
+.biliban-reveal-notice .biliban-reveal-toggle:hover{border-color:#fb7299;color:#fb7299}
+.biliban-reveal-notice.biliban-reveal-expanded{background:#fff7f9;border-color:#ffd6e0;border-style:solid}
+.biliban-reveal-notice.biliban-reveal-expanded .biliban-reveal-text{color:#999}
+:host-context(.dark) .biliban-reveal-notice{background:#2b2b2b;border-color:#4a4a4a;color:#999}
+:host-context(.dark) .biliban-reveal-notice:hover{border-color:#fb7299}
+:host-context(.dark) .biliban-reveal-notice .biliban-reveal-toggle{background:#3a3a3a;border-color:#555;color:#bbb}
+:host-context(.dark) .biliban-reveal-notice .biliban-reveal-toggle:hover{border-color:#fb7299;color:#fb7299}
+:host-context(.dark) .biliban-reveal-notice.biliban-reveal-expanded{background:#32262a;border-color:#5c3a45}
+:host-context(.dark) .biliban-reveal-notice.biliban-reveal-expanded .biliban-reveal-text{color:#888}`;
+
   // 注入选择器样式
   function injectPickerStyles(doc) {
     if (!doc || doc.querySelector('#biliban-picker-style')) return;
@@ -74,8 +96,9 @@
   }
 
   async function init() {
-    blockedUids = await BilibanStorage.getBlockedUids();
-    console.log('[BILIBAN] v14 已加载 ' + blockedUids.size + ' 个屏蔽 UID');
+    await loadRevealSetting();
+    await loadBlockState();
+    console.log('[BILIBAN] v14 已加载 ' + blockedUids.size + ' 个屏蔽 UID' + (revealBlockedComments ? '（评论区折叠显示）' : ''));
     syncUidsToInterceptor();
     
     // 注入选择器样式
@@ -129,8 +152,121 @@
     check();
   }
 
+  async function loadRevealSetting() {
+    try {
+      const settings = await BilibanStorage.getAdvancedSettings();
+      revealBlockedComments = !!(settings && settings.revealBlockedComments);
+    } catch (e) {
+      revealBlockedComments = false;
+    }
+  }
+
+  // 加载屏蔽 UID 集合 + 每个 UID 命中的启用分组名（用于折叠提示）
+  async function loadBlockState() {
+    blockedUids = await BilibanStorage.getBlockedUids();
+    const map = new Map();
+    try {
+      const groups = await BilibanStorage.getGroups();
+      for (const group of (groups || [])) {
+        if (!group.enabled) continue;
+        for (const rawUid of (group.uids || [])) {
+          const n = Number(rawUid);
+          let names = map.get(n);
+          if (!names) { names = []; map.set(n, names); }
+          if (!names.includes(group.name)) names.push(group.name);
+        }
+      }
+    } catch (e) { /* 忽略，提示里仅不显示分组 */ }
+    groupNamesByUid = map;
+  }
+
   function syncUidsToInterceptor() {
-    window.postMessage({ type: 'BILIBAN_UPDATE_UIDS', uids: [...blockedUids] }, '*');
+    window.postMessage({
+      type: 'BILIBAN_UPDATE_UIDS',
+      uids: [...blockedUids],
+      revealComments: revealBlockedComments
+    }, '*');
+  }
+
+  // ==================== 被屏蔽评论的折叠提示 ====================
+
+  function injectRevealStyles(sr) {
+    if (!sr || sr.querySelector('#biliban-reveal-style')) return;
+    const style = document.createElement('style');
+    style.id = 'biliban-reveal-style';
+    style.textContent = REVEAL_CSS;
+    sr.appendChild(style);
+  }
+
+  function updateRevealNotice(notice) {
+    const collapsed = notice.__bibanCollapsed !== false;
+    const root = notice.getRootNode && notice.getRootNode();
+    const host = root && root.host;
+    if (host) host.classList.toggle('biliban-comment-collapsed', collapsed);
+    notice.classList.toggle('biliban-reveal-expanded', !collapsed);
+    const btn = notice.querySelector('.biliban-reveal-toggle');
+    if (btn) btn.textContent = collapsed ? '查看内容' : '收起内容';
+  }
+
+  function toggleBlockedComment(notice) {
+    notice.__bibanCollapsed = notice.__bibanCollapsed === false;
+    updateRevealNotice(notice);
+  }
+
+  /**
+   * 把被屏蔽的评论宿主折叠为隐藏提示（不删除原件）
+   * @param {Element} host - 承载 biliban-comment-collapsed 类的宿主元素（评论线程 / 回复）
+   * @param {ShadowRoot} sr - 宿主对应的 shadow root（提示与样式注入其中）
+   * @param {number} uid - 被屏蔽用户 UID
+   */
+  function applyBlockedComment(host, sr, uid) {
+    if (!host || !sr) return;
+    injectRevealStyles(sr);
+
+    let notice = sr.querySelector('.biliban-reveal-notice');
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.className = 'biliban-reveal-notice';
+      notice.innerHTML =
+        '<span class="biliban-reveal-icon">🚫</span>' +
+        '<span class="biliban-reveal-text"></span>' +
+        '<button type="button" class="biliban-reveal-toggle"></button>';
+      notice.__bibanCollapsed = true;
+      notice.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleBlockedComment(notice);
+      });
+      sr.prepend(notice);
+    }
+
+    // 更新提示文案：标明命中的分组
+    const names = groupNamesByUid.get(Number(uid)) || [];
+    const textEl = notice.querySelector('.biliban-reveal-text');
+    if (textEl) {
+      if (names.length > 0) {
+        const groupHtml = names
+          .map(n => '<span class="biliban-reveal-group">「' + escapeHtml(n) + '」</span>')
+          .join('');
+        textEl.innerHTML = '该评论已被屏蔽，命中分组：' + groupHtml;
+      } else {
+        textEl.textContent = '该评论已被屏蔽';
+      }
+    }
+
+    host.__bibanCollapsed = true;
+    updateRevealNotice(notice);
+  }
+
+  // 取消折叠：移除提示与隐藏类，恢复评论原始显示（分组被禁用/移除时使用）
+  function clearBlockedComment(host) {
+    if (!host) return;
+    host.classList.remove('biliban-comment-collapsed');
+    delete host.__bibanCollapsed;
+    const sr = host.shadowRoot;
+    if (!sr) return;
+    let n;
+    while ((n = sr.querySelector('.biliban-reveal-notice'))) n.remove();
   }
 
 
@@ -357,15 +493,29 @@
 
     renderer[DONE] = true;
 
+    const thread = renderer.closest('bili-comment-thread-renderer');
+
     if (blockedUids.has(uid)) {
       // 数据采集：记录一条评论屏蔽事件
       try { if (window.__BILIBAN_STATS__) window.__BILIBAN_STATS__.collectComment(uid, {}); } catch (e) {}
-      const thread = renderer.closest('bili-comment-thread-renderer');
+      if (revealBlockedComments) {
+        // 折叠模式：保留评论，整个线程折叠为隐藏提示（标明分组），点击可查看内容
+        if (thread && thread.shadowRoot) {
+          applyBlockedComment(thread, thread.shadowRoot, uid);
+        } else {
+          applyBlockedComment(renderer, shadow, uid);
+        }
+        return;
+      }
       if (thread) { thread.remove(); return; }
       const body = shadow.querySelector('#body');
       if (body) body.remove();
       return;
     }
+
+    // 未屏蔽：若此前处于折叠状态（分组被禁用/移除），恢复显示
+    if (thread) clearBlockedComment(thread);
+    else if (renderer.__bibanCollapsed) clearBlockedComment(renderer);
 
     // 与回复评论按钮保持一致：按钮放在 bili-comment-user-info 之后
     if (shadow.querySelector('.biliban-block-btn')) return;
@@ -420,10 +570,18 @@
     if (blockedUids.has(uid)) {
       // 数据采集：记录一条回复评论屏蔽事件
       try { if (window.__BILIBAN_STATS__) window.__BILIBAN_STATS__.collectComment(uid, {}); } catch (e) {}
+      if (revealBlockedComments) {
+        // 折叠模式：保留回复，折叠为隐藏提示（标明分组），点击可查看内容
+        applyBlockedComment(renderer, shadow, uid);
+        return;
+      }
       const wrap = renderer.closest('bili-comment-reply-renderer') || renderer.parentElement;
       if (wrap) wrap.remove();
       return;
     }
+
+    // 未屏蔽：若此前处于折叠状态（分组被禁用/移除），恢复显示
+    if (renderer.__bibanCollapsed) clearBlockedComment(renderer);
 
     if (shadow.querySelector('.biliban-block-btn')) return;
 
@@ -496,29 +654,24 @@
     if (removed) forceReflow();
   }
 
-  function removeCommentById(uid) {
+  // 重置评论区所有 renderer 的处理标记，便于按最新黑名单/设置重新处理
+  function resetCommentDoneFlags() {
     const bc = document.querySelector('bili-comments');
     if (!bc || !bc.shadowRoot) return;
+    bc.shadowRoot.querySelectorAll('bili-comment-thread-renderer').forEach(thread => {
+      if (!thread.shadowRoot) return;
+      thread.shadowRoot.querySelectorAll('bili-comment-renderer').forEach(r => delete r[DONE]);
+      const replies = thread.shadowRoot.querySelector('bili-comment-replies-renderer');
+      if (replies && replies.shadowRoot) {
+        replies.shadowRoot.querySelectorAll('bili-comment-reply-renderer').forEach(r => delete r[DONE]);
+      }
+    });
+  }
 
-    function removeThreadMatch(root) {
-      root.querySelectorAll('bili-comment-thread-renderer').forEach(thread => {
-        if (!thread.shadowRoot) return;
-        const renderer = thread.shadowRoot.querySelector('bili-comment-renderer');
-        if (renderer) {
-          const link = deepQuerySelector(renderer.shadowRoot || document, '[data-user-profile-id]');
-          if (link && Number(link.getAttribute('data-user-profile-id')) === uid) {
-            thread.remove();
-            return;
-          }
-        }
-        // Check nested reply threads
-        const replies = thread.shadowRoot.querySelector('bili-comment-replies-renderer');
-        if (replies && replies.shadowRoot) {
-          removeThreadMatch(replies.shadowRoot);
-        }
-      });
-    }
-    removeThreadMatch(bc.shadowRoot);
+  // 按最新黑名单重新处理已有评论（屏蔽 → 删除或折叠；取消屏蔽 → 恢复显示）
+  function refreshComments() {
+    resetCommentDoneFlags();
+    processComments();
   }
 
   function removeCard(card) {
@@ -687,11 +840,10 @@
           return;
         }
         picker.remove();
-        blockedUids = await BilibanStorage.getBlockedUids();
+        await loadBlockState();
         syncUidsToInterceptor();
         removeCardById(uid);
-        removeCommentById(uid);
-        scanAll();
+        refreshComments();
       });
     });
 
@@ -737,11 +889,10 @@
         return;
       }
       picker.remove();
-      blockedUids = await BilibanStorage.getBlockedUids();
+      await loadBlockState();
       syncUidsToInterceptor();
       removeCardById(uid);
-      removeCommentById(uid);
-      scanAll();
+      refreshComments();
     };
 
     picker.querySelector('#biliban-new-group-ok').addEventListener('click', doCreate);
@@ -1092,7 +1243,8 @@
   // ==================== 刷新 ====================
 
   async function refreshAll() {
-    blockedUids = await BilibanStorage.getBlockedUids();
+    await loadRevealSetting();
+    await loadBlockState();
     console.log('[BILIBAN] 刷新完成，当前 ' + blockedUids.size + ' 个 UID');
     syncUidsToInterceptor();
 
@@ -1104,22 +1256,22 @@
     const _bewlySr = getBewlyShadowRoot();
     if (_bewlySr) _bewlySr.querySelectorAll('.video-card').forEach(el => delete el[DONE]);
 
-    const bc = document.querySelector('bili-comments');
-    if (bc && bc.shadowRoot) {
-      bc.shadowRoot.querySelectorAll('bili-comment-thread-renderer').forEach(thread => {
-        if (!thread.shadowRoot) return;
-        thread.shadowRoot.querySelectorAll('bili-comment-renderer').forEach(r => delete r[DONE]);
-        const replies = thread.shadowRoot.querySelector('bili-comment-replies-renderer');
-        if (replies && replies.shadowRoot) {
-          replies.shadowRoot.querySelectorAll('bili-comment-reply-renderer').forEach(r => delete r[DONE]);
-        }
-      });
-    }
+    resetCommentDoneFlags();
 
     scanAll();
   }
 
   chrome.runtime.onMessage.addListener((msg) => { if (msg.type === 'refresh') refreshAll(); });
+
+  // 高级设置变更（如切换「评论区保留被屏蔽的评论」）即时生效
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes.biliban_advanced_settings) return;
+      const nv = changes.biliban_advanced_settings.newValue || {};
+      revealBlockedComments = nv.revealBlockedComments === true;
+      refreshAll();
+    });
+  }
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

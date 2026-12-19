@@ -484,3 +484,6 @@ body {
 .adv-grid .opt-item .text-input { flex: 0 0 auto; width: 180px; }
 .adv-actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
 .adv-actions .scan-hint { margin-left: 4px; }
+
+.adv-grid .opt-item.adv-reveal-opt { white-space: normal; align-items: flex-start; line-height: 1.5; }
+.adv-grid .opt-item.adv-reveal-opt input { margin-top: 3px; }

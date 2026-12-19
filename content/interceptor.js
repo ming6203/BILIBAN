@@ -8,6 +8,8 @@
   'use strict';
 
   var blockedUids = new Set();
+  // 高级设置：评论区保留被屏蔽的评论（不在此处过滤评论接口，交给 DOM 层折叠显示）
+  var revealComments = false;
 
   // API 层过滤事件先缓存，等 isolated world 的统计采集器就绪后再发送，
   // 避免 document_start 阶段过滤的数据因为接收端尚未加载而丢失。
@@ -46,7 +48,7 @@
 
   function initFromStorage() {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.get('biliban_blacklist', function(result) {
+      chrome.storage.local.get(['biliban_blacklist', 'biliban_advanced_settings'], function(result) {
         var data = result.biliban_blacklist;
         if (data && data.groups) {
           var uidSet = new Set();
@@ -59,9 +61,14 @@
           blockedUids = uidSet;
           console.log('[BILIBAN] 拦截器加载 ' + blockedUids.size + ' 个屏蔽 UID');
         }
+        var adv = result.biliban_advanced_settings;
+        if (adv && typeof adv === 'object') {
+          revealComments = adv.revealBlockedComments === true;
+        }
       });
       chrome.storage.onChanged.addListener(function(changes, area) {
-        if (area === 'local' && changes.biliban_blacklist) {
+        if (area !== 'local') return;
+        if (changes.biliban_blacklist) {
           var newValue = changes.biliban_blacklist.newValue;
           if (newValue && newValue.groups) {
             var uidSet = new Set();
@@ -74,11 +81,18 @@
             blockedUids = uidSet;
           }
         }
+        if (changes.biliban_advanced_settings) {
+          var adv = changes.biliban_advanced_settings.newValue;
+          revealComments = !!(adv && adv.revealBlockedComments === true);
+        }
       });
     }
     window.addEventListener('message', function(event) {
       if (event.data && event.data.type === 'BILIBAN_UPDATE_UIDS') {
         blockedUids = new Set(event.data.uids);
+        if (typeof event.data.revealComments === 'boolean') {
+          revealComments = event.data.revealComments;
+        }
       }
     });
   }
@@ -138,7 +152,8 @@
   function filterResponse(data) {
     if (!data || blockedUids.size === 0) return false;
     var modified = false;
-    if (data.data && data.data.replies) {
+    // 评论接口：开启「评论区保留被屏蔽的评论」时不过滤，由内容脚本折叠显示
+    if (data.data && data.data.replies && !revealComments) {
       var before = data.data.replies.length;
       data.data.replies = data.data.replies.filter(function(r) {
         return !blockedUids.has(Number(r.member && r.member.mid || r.mid));
@@ -149,7 +164,7 @@
         reportBlocked('comment', removed);
       }
     }
-    if (data.data && data.data.top_replies) {
+    if (data.data && data.data.top_replies && !revealComments) {
       var beforeTop = data.data.top_replies.length;
       data.data.top_replies = data.data.top_replies.filter(function(r) {
         return !blockedUids.has(Number(r.member && r.member.mid || r.mid));
