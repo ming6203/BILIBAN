@@ -619,3 +619,116 @@ body {
 .modal-body input[type="text"]:focus { border-color: #fb7299; }
 
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ==================== 同步差异预览弹窗 ==================== */
+.modal.sync-preview {
+  width: 372px;
+  max-height: 86vh;
+  overflow-y: auto;
+}
+.sync-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+.sync-diff-item {
+  background: #2f2f2f;
+  border: 1px solid #444;
+  border-radius: 6px;
+  padding: 7px 9px;
+}
+.sync-diff-item.sync-diff-error {
+  border-color: #6b2f33;
+  color: #ff7875;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.sync-diff-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+.sync-diff-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e0e0e0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.sync-diff-tag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: #4a4a4a;
+  color: #bbb;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.sync-diff-tag.new { background: rgba(82, 196, 26, 0.2); color: #73d13d; }
+.sync-diff-tag.rename { background: rgba(250, 173, 20, 0.18); color: #ffc53d; }
+.sync-diff-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.sync-diff-added { color: #73d13d; }
+.sync-diff-removed { color: #ff7875; }
+.sync-diff-muted { color: #888; }
+.sync-diff-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 12px;
+  padding: 8px 10px;
+  background: #2f2f2f;
+  border-radius: 6px;
+  margin-top: 8px;
+  color: #ccc;
+}
+.sync-mode-box {
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: #2f2f2f;
+  border-radius: 6px;
+}
+.sync-mode-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ddd;
+  margin-bottom: 4px;
+}
+.sync-mode-box label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 0;
+  cursor: pointer;
+  font-size: 12px;
+  color: #ccc;
+  line-height: 1.45;
+}
+.sync-mode-box input[type="radio"] {
+  margin-top: 3px;
+  accent-color: #fb7299;
+  flex-shrink: 0;
+}
+.sync-mode-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #ffb36b;
+}
+.sync-warn {
+  margin-top: 8px;
+  font-size: 11px;
+  color: #ff7875;
+  line-height: 1.5;
+}

@@ -59,7 +59,7 @@ Popup / 管理页 ──写入──▶ chrome.storage.local
 - `biliban_github_token` / `biliban_gist_id` — GitHub Gist 同步凭证
 - `biliban_repo_name` — 黑名单云备份仓库名（默认 `BILI-Blacklist`）
 - `biliban_block_events`：`{ version: 2, video: number[], comment: number[], meta }` — 只存屏蔽时间戳，按类型分数组
-- `biliban_advanced_settings`：`{ recordComment, recordVideo, revealBlockedComments }` — 数据面板记录开关 + 评论区保留被屏蔽评论开关（`revealBlockedComments=true` 时 `interceptor.js` 不过滤评论接口的 `replies/top_replies`，改由 `bilibili.js` 把被屏蔽评论折叠为提示：显示命中分组、点击展开/收起）
+- `biliban_advanced_settings`：`{ recordComment, recordVideo, revealBlockedComments, confirmSync }` — 数据面板记录开关 + 评论区保留被屏蔽评论开关（`revealBlockedComments=true` 时 `interceptor.js` 不过滤评论接口的 `replies/top_replies`，改由 `bilibili.js` 把被屏蔽评论折叠为提示：显示命中分组、点击展开/收起）+ 云端推送/拉取二次确认开关（`confirmSync` 默认 true；开启时 popup 先用 `previewPushChunks/previewPullChunks` 对比云端与本地数据，弹窗展示新增/减少用户数并确认后执行，拉取可选覆盖更新（默认）/增量更新；关闭则直接执行）
 
 ### 评论扫描状态（`chrome.storage.session`）
 

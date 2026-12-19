@@ -48,14 +48,37 @@ let selectedChunkIds = new Set();
 
 // ==================== 工具函数 ====================
 
-function showModal(title, bodyHTML, onConfirm) {
+function showModal(title, bodyHTML, onConfirm, opts) {
+  opts = opts || {};
   modalTitle.textContent = title;
   modalBody.innerHTML = bodyHTML;
+  modalConfirm.textContent = opts.confirmText || '确认';
+  modalCancel.textContent = opts.cancelText || '取消';
+  const modal = modalOverlay.querySelector('.modal');
+  if (modal) modal.classList.toggle('sync-preview', !!opts.wide);
+  modalOverlay.classList.toggle('sync-preview', !!opts.wide);
   modalOverlay.style.display = 'flex';
   return new Promise((resolve) => {
     modalConfirm.onclick = () => { modalOverlay.style.display = 'none'; resolve(onConfirm()); };
     modalCancel.onclick = () => { modalOverlay.style.display = 'none'; resolve(null); };
   });
+}
+
+function escapeHtml(str) {
+  return String(str == null ? '' : str).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+// 读取「云端推送/拉取二次确认」开关（默认开启）
+async function getConfirmSyncPref() {
+  try {
+    if (typeof BilibanStorage.getAdvancedSettings === 'function') {
+      const s = await BilibanStorage.getAdvancedSettings();
+      return !s || s.confirmSync !== false;
+    }
+  } catch (e) { /* 读取失败时按默认开启处理 */ }
+  return true;
 }
 
 function showToast(msg) {
@@ -256,30 +279,215 @@ chunkSelectAll.addEventListener('change', () => {
   updateChunkButtons();
 });
 
+// ==================== 同步差异预览 ====================
+
+function sumDiffs(diffs) {
+  let added = 0, removed = 0;
+  for (const d of (diffs || [])) {
+    if (!d) continue;
+    added += d.added || 0;
+    removed += d.removed || 0;
+  }
+  return { added: added, removed: removed };
+}
+
+function groupDeltaHtml(diff) {
+  if (!diff.groupsAdded && !diff.groupsRemoved) return '';
+  return '<span class="sync-diff-muted">分组 +' + diff.groupsAdded + ' / -' + diff.groupsRemoved + '</span>';
+}
+
+// 推送预览：diff 以云端旧数据为基准，显示推送后云端将新增/减少的用户
+function buildPushPreviewHtml(previews, totals) {
+  const items = previews.map(p => {
+    const tags = [];
+    if (!p.exists) tags.push('<span class="sync-diff-tag new">新建</span>');
+    if (p.renamedFrom) tags.push('<span class="sync-diff-tag rename">重命名</span>');
+    return `<div class="sync-diff-item">
+      <div class="sync-diff-head"><span class="sync-diff-name">${escapeHtml(p.chunkName)}</span>${tags.join('')}</div>
+      <div class="sync-diff-stats">
+        <span class="sync-diff-added">云端新增 +${p.diff.added} 用户</span>
+        <span class="sync-diff-removed">云端减少 -${p.diff.removed} 用户</span>
+        <span class="sync-diff-muted">云端 ${p.diff.baseUsers} → ${p.diff.targetUsers} 用户</span>
+        ${groupDeltaHtml(p.diff)}
+      </div>
+    </div>`;
+  }).join('');
+
+  return `<p>将推送选中的块到云端，对比云端现有数据：</p>
+    <div class="sync-diff-list">${items}</div>
+    <div class="sync-diff-total">
+      <span>合计：</span>
+      <span class="sync-diff-added">云端新增 +${totals.added} 用户</span>
+      <span class="sync-diff-removed">云端减少 -${totals.removed} 用户</span>
+    </div>
+    <p class="sync-warn">⚠️ 推送会用本地数据覆盖云端对应块的备份，并可能删除云端旧数据，请确认变更无误</p>`;
+}
+
+// 拉取预览：diff 以本地数据为基准，显示拉取后相对本地的新增/减少
+function buildPullPreviewHtml(previews, totals) {
+  const items = previews.map(p => {
+    if (!p.ok) {
+      return `<div class="sync-diff-item sync-diff-error">${escapeHtml(p.chunkName)}：${escapeHtml(p.error)}</div>`;
+    }
+    const tags = [];
+    if (p.cloudName && p.cloudName !== p.chunkName) {
+      tags.push('<span class="sync-diff-tag rename">云端名：' + escapeHtml(p.cloudName) + '</span>');
+    }
+    return `<div class="sync-diff-item">
+      <div class="sync-diff-head"><span class="sync-diff-name">${escapeHtml(p.chunkName)}</span>${tags.join('')}</div>
+      <div class="sync-diff-stats">
+        <span class="sync-diff-added">云端新增 +${p.diff.added} 用户</span>
+        <span class="sync-diff-removed">本地独有 -${p.diff.removed} 用户</span>
+        <span class="sync-diff-muted">本地 ${p.diff.baseUsers} → 云端 ${p.diff.targetUsers} 用户</span>
+        ${groupDeltaHtml(p.diff)}
+      </div>
+    </div>`;
+  }).join('');
+
+  return `<p>将从云端拉取选中的块，对比本地现有数据：</p>
+    <div class="sync-diff-list">${items}</div>
+    <div class="sync-diff-total">
+      <span>合计：</span>
+      <span class="sync-diff-added">云端新增 +${totals.added} 用户</span>
+      <span class="sync-diff-removed">本地独有 -${totals.removed} 用户</span>
+    </div>
+    <div class="sync-mode-box">
+      <div class="sync-mode-title">更新方式</div>
+      <label><input type="radio" name="sync-pull-mode" value="replace" checked> <span><strong>覆盖更新</strong>（默认）— 用云端数据替换本地该块的全部分组</span></label>
+      <label><input type="radio" name="sync-pull-mode" value="merge"> <span><strong>增量更新</strong> — 仅补充云端新增的分组与用户，保留本地独有数据</span></label>
+      <div class="sync-mode-hint" id="sync-pull-mode-hint"></div>
+    </div>
+    <p class="sync-warn">⚠️ 块身份与名称以云端备份为准对齐；覆盖更新会删除本地多出的分组与用户</p>`;
+}
+
+// 拉取弹窗内切换更新方式时更新说明
+function bindPullModeHint(totals) {
+  const box = modalBody.querySelector('.sync-mode-box');
+  if (!box) return;
+  const hint = box.querySelector('#sync-pull-mode-hint');
+  const update = () => {
+    if (!hint) return;
+    const checked = box.querySelector('input[name="sync-pull-mode"]:checked');
+    const mode = checked ? checked.value : 'replace';
+    if (mode === 'merge') {
+      hint.style.color = '#73d13d';
+      hint.innerHTML = '增量更新：新增 <strong>' + totals.added + '</strong> 个用户，<strong>不删除</strong>本地数据（本地独有的 ' + totals.removed + ' 个用户保留），分组只补充不删除。';
+    } else {
+      hint.style.color = '#ffb36b';
+      hint.innerHTML = '覆盖更新：新增 <strong>' + totals.added + '</strong> 个用户，减少 <strong>' + totals.removed + '</strong> 个用户（本地独有的分组与用户会被云端数据替换）。';
+    }
+  };
+  box.querySelectorAll('input[name="sync-pull-mode"]').forEach(r => r.addEventListener('change', update));
+  update();
+}
+
+// 按拉取预览结果执行导入（覆盖 / 增量），返回成功块与失败块
+async function executePullFromPreviews(previews, mode) {
+  const results = [];
+  const failures = [];
+
+  for (const p of previews) {
+    if (!p.ok) { failures.push(p.chunkName); continue; }
+    try {
+      const chunk = { id: p.chunkId, name: p.chunkName };
+
+      if (p.cloudChunkId && p.cloudChunkId !== chunk.id) {
+        const oldId = chunk.id;
+        const adopted = await BilibanStorage.adoptChunkId(oldId, p.cloudChunkId);
+        if (adopted) {
+          chunk.id = p.cloudChunkId;
+          // 块 ID 对齐云端后，同步更新选中集合，避免刷新列表后选择丢失
+          if (selectedChunkIds.delete(oldId)) selectedChunkIds.add(chunk.id);
+        }
+      }
+
+      if (p.cloudName && p.cloudName !== chunk.name) {
+        await BilibanStorage.renameChunk(chunk.id, p.cloudName);
+        chunk.name = p.cloudName;
+      }
+
+      await BilibanStorage.importChunkData({ groups: p.remoteGroups }, chunk.id, mode);
+      results.push({
+        chunkName: chunk.name,
+        diff: {
+          added: p.diff.added,
+          removed: mode === 'merge' ? 0 : p.diff.removed
+        }
+      });
+    } catch (e) {
+      console.error(`拉取块 ${p.chunkName} 失败:`, e);
+      failures.push(p.chunkName);
+    }
+  }
+  return { results, failures };
+}
+
 // 推送选中的块
 btnPushSelected.addEventListener('click', async () => {
   if (selectedChunkIds.size === 0) return;
 
   btnPushSelected.disabled = true;
-  chunkSyncStatus.textContent = '推送中...';
+  chunkSyncStatus.textContent = '对比云端数据中...';
   chunkSyncStatus.className = 'github-hint github-status-loading';
 
   try {
     const chunks = await BilibanStorage.getChunks();
-    const results = [];
-
+    const items = [];
     for (const chunkId of selectedChunkIds) {
       const chunk = chunks.find(c => c.id === chunkId);
       if (!chunk) continue;
-
-      const chunkData = await BilibanStorage.getChunkData(chunk.id);
-      const result = await BilibanGithubSync.pushChunk(chunk, chunkData);
-      results.push(result);
+      const data = await BilibanStorage.getChunkData(chunk.id);
+      items.push({ chunk, data });
+    }
+    if (items.length === 0) {
+      chunkSyncStatus.textContent = '未找到可推送的块';
+      chunkSyncStatus.className = 'github-hint github-status-err';
+      btnPushSelected.disabled = false;
+      return;
     }
 
-    chunkSyncStatus.textContent = `✓ 已推送 ${results.length} 个块`;
-    chunkSyncStatus.className = 'github-hint github-status-ok';
-    showToast(`✅ 已推送 ${results.length} 个块到云端`);
+    const needConfirm = await getConfirmSyncPref();
+
+    if (needConfirm) {
+      const previews = await BilibanGithubSync.previewPushChunks(items);
+      const totals = sumDiffs(previews.map(p => p.diff));
+      const confirmed = await showModal('确认推送到云端', buildPushPreviewHtml(previews, totals), () => true, {
+        confirmText: '确认推送',
+        wide: true
+      });
+      if (!confirmed) {
+        chunkSyncStatus.textContent = '已取消推送';
+        chunkSyncStatus.className = 'github-hint';
+        btnPushSelected.disabled = false;
+        return;
+      }
+    }
+
+    chunkSyncStatus.textContent = '推送中...';
+    chunkSyncStatus.className = 'github-hint github-status-loading';
+
+    const results = [];
+    const failures = [];
+    for (const { chunk, data } of items) {
+      try {
+        const result = await BilibanGithubSync.pushChunk(chunk, data);
+        results.push(result);
+      } catch (e) {
+        console.error(`推送块 ${chunk.name} 失败:`, e);
+        failures.push(chunk.name);
+      }
+    }
+
+    const totals = sumDiffs(results.map(r => r.diff));
+    let msg = `✓ 已推送 ${results.length} 个块：新增 ${totals.added} 个用户，减少 ${totals.removed} 个用户`;
+    if (failures.length > 0) msg += `，${failures.length} 个失败`;
+    chunkSyncStatus.textContent = msg;
+    chunkSyncStatus.className = failures.length > 0 ? 'github-hint github-status-err' : 'github-hint github-status-ok';
+    if (results.length > 0) {
+      showToast(`✅ 已推送 ${results.length} 个块（新增 ${totals.added} / 减少 ${totals.removed} 用户）`);
+    } else {
+      chunkSyncStatus.textContent = '✗ 推送失败：' + (failures.length > 0 ? '云端写入失败' : '没有可推送的块');
+    }
   } catch (e) {
     chunkSyncStatus.textContent = '✗ ' + e.message;
     chunkSyncStatus.className = 'github-hint github-status-err';
@@ -292,70 +500,72 @@ btnPushSelected.addEventListener('click', async () => {
 btnPullSelected.addEventListener('click', async () => {
   if (selectedChunkIds.size === 0) return;
 
-  const chunks = await BilibanStorage.getChunks();
-  const selectedChunks = chunks.filter(c => selectedChunkIds.has(c.id));
+  btnPullSelected.disabled = true;
+  chunkSyncStatus.textContent = '对比云端数据中...';
+  chunkSyncStatus.className = 'github-hint github-status-loading';
 
-  const result = await showModal('拉取选中块', `
-    <p>将从云端拉取以下块并<strong>覆盖</strong>本地对应块的分组：</p>
-    <ul style="margin-top:8px;padding-left:20px">
-      ${selectedChunks.map(c => `<li>${c.name}</li>`).join('')}
-    </ul>
-    <p style="margin-top:12px">🔄 块身份（ID）与名称以云端备份为准对齐，云端重命名会同步到本地</p>
-    <p style="margin-top:12px;color:#ff4d4f">⚠️ 这将替换本地这些块下的所有分组数据</p>
-  `, async () => {
-    btnPullSelected.disabled = true;
+  try {
+    const chunks = await BilibanStorage.getChunks();
+    const items = [];
+    for (const chunk of chunks) {
+      if (!selectedChunkIds.has(chunk.id)) continue;
+      const data = await BilibanStorage.getChunkData(chunk.id);
+      items.push({ chunk, data });
+    }
+    if (items.length === 0) {
+      chunkSyncStatus.textContent = '未找到可拉取的块';
+      chunkSyncStatus.className = 'github-hint github-status-err';
+      btnPullSelected.disabled = false;
+      return;
+    }
+
+    const previews = await BilibanGithubSync.previewPullChunks(items);
+    const totals = sumDiffs(previews.filter(p => p.ok).map(p => p.diff));
+    const needConfirm = await getConfirmSyncPref();
+
+    // 默认覆盖更新；开启二次确认时可选择增量更新
+    let mode = 'replace';
+    if (needConfirm) {
+      const modalPromise = showModal('确认从云端拉取', buildPullPreviewHtml(previews, totals), () => {
+        const checked = modalBody.querySelector('input[name="sync-pull-mode"]:checked');
+        return checked && checked.value === 'merge' ? 'merge' : 'replace';
+      }, { confirmText: '确认拉取', wide: true });
+      bindPullModeHint(totals);
+      const result = await modalPromise;
+      if (!result) {
+        chunkSyncStatus.textContent = '已取消拉取';
+        chunkSyncStatus.className = 'github-hint';
+        btnPullSelected.disabled = false;
+        return;
+      }
+      mode = result;
+    }
+
     chunkSyncStatus.textContent = '拉取中...';
     chunkSyncStatus.className = 'github-hint github-status-loading';
 
-    try {
-      const results = [];
-      const failures = [];
+    const { results, failures } = await executePullFromPreviews(previews, mode);
+    const modeText = mode === 'merge' ? '增量更新' : '覆盖更新';
+    const effTotals = sumDiffs(results.map(r => r.diff));
 
-      for (const chunk of selectedChunks) {
-        try {
-          const pullResult = await BilibanGithubSync.pullChunk(chunk);
-
-          if (pullResult.chunkId && pullResult.chunkId !== chunk.id) {
-            const oldId = chunk.id;
-            const adopted = await BilibanStorage.adoptChunkId(oldId, pullResult.chunkId);
-            if (adopted) {
-              chunk.id = pullResult.chunkId;
-              // 块 ID 对齐云端后，同步更新选中集合，避免刷新列表后选择丢失
-              if (selectedChunkIds.delete(oldId)) selectedChunkIds.add(chunk.id);
-            }
-          }
-
-          if (pullResult.chunkName && pullResult.chunkName !== chunk.name) {
-            await BilibanStorage.renameChunk(chunk.id, pullResult.chunkName);
-            chunk.name = pullResult.chunkName;
-          }
-
-          await BilibanStorage.importChunkData(pullResult.data, chunk.id, 'replace');
-          results.push(chunk.name);
-        } catch (e) {
-          console.error(`拉取块 ${chunk.name} 失败:`, e);
-          failures.push(chunk.name);
-        }
-      }
-
-      if (results.length > 0) {
-        let msg = `✓ 已拉取 ${results.length} 个块`;
-        if (failures.length > 0) msg += `，${failures.length} 个失败`;
-        chunkSyncStatus.textContent = msg;
-        chunkSyncStatus.className = failures.length > 0 ? 'github-hint github-status-err' : 'github-hint github-status-ok';
-        showToast(`✅ 已拉取 ${results.length} 个块`);
-      } else {
-        chunkSyncStatus.textContent = '✗ 拉取失败：云端未找到所选块';
-        chunkSyncStatus.className = 'github-hint github-status-err';
-      }
-      await renderChunks();
-    } catch (e) {
-      chunkSyncStatus.textContent = '✗ ' + e.message;
+    if (results.length > 0) {
+      let msg = `✓ 已拉取 ${results.length} 个块（${modeText}）：新增 ${effTotals.added} 个用户，减少 ${effTotals.removed} 个用户`;
+      if (failures.length > 0) msg += `，${failures.length} 个失败`;
+      chunkSyncStatus.textContent = msg;
+      chunkSyncStatus.className = failures.length > 0 ? 'github-hint github-status-err' : 'github-hint github-status-ok';
+      showToast(`✅ 已拉取 ${results.length} 个块（新增 ${effTotals.added} / 减少 ${effTotals.removed} 用户）`);
+    } else {
+      const firstErr = previews.find(p => !p.ok);
+      chunkSyncStatus.textContent = '✗ 拉取失败：' + ((firstErr && firstErr.error) || '云端未找到所选块');
       chunkSyncStatus.className = 'github-hint github-status-err';
     }
+    await renderChunks();
+  } catch (e) {
+    chunkSyncStatus.textContent = '✗ ' + e.message;
+    chunkSyncStatus.className = 'github-hint github-status-err';
+  }
 
-    btnPullSelected.disabled = false;
-  });
+  btnPullSelected.disabled = false;
 });
 
 // ==================== 订阅源管理 ====================

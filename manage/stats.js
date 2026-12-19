@@ -11,7 +11,8 @@
   const DEFAULTS = {
     recordComment: true,
     recordVideo: true,
-    revealBlockedComments: false
+    revealBlockedComments: false,
+    confirmSync: true
   };
 
   // DOM
@@ -313,6 +314,7 @@
     recordComment: document.getElementById('adv-record-comment'),
     recordVideo: document.getElementById('adv-record-video'),
     revealBlockedComments: document.getElementById('adv-reveal-blocked-comments'),
+    confirmSync: document.getElementById('adv-confirm-sync'),
     save: document.getElementById('adv-save'),
     reset: document.getElementById('adv-reset'),
     hint: document.getElementById('adv-hint')
@@ -322,13 +324,15 @@
     if (advEl.recordComment) advEl.recordComment.checked = cfg.recordComment !== false;
     if (advEl.recordVideo) advEl.recordVideo.checked = cfg.recordVideo !== false;
     if (advEl.revealBlockedComments) advEl.revealBlockedComments.checked = cfg.revealBlockedComments === true;
+    if (advEl.confirmSync) advEl.confirmSync.checked = cfg.confirmSync !== false;
   }
 
   function readAdvForm() {
     return {
       recordComment: advEl.recordComment ? advEl.recordComment.checked : true,
       recordVideo: advEl.recordVideo ? advEl.recordVideo.checked : true,
-      revealBlockedComments: advEl.revealBlockedComments ? advEl.revealBlockedComments.checked : false
+      revealBlockedComments: advEl.revealBlockedComments ? advEl.revealBlockedComments.checked : false,
+      confirmSync: advEl.confirmSync ? advEl.confirmSync.checked : true
     };
   }
 
