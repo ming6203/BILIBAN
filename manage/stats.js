@@ -25,7 +25,9 @@
     storageLabel: document.getElementById('stat-storage-label'),
     granularity: document.getElementById('stats-granularity'),
     range: document.getElementById('stats-range'),
-    canvas: document.getElementById('stats-chart'),
+    chart: document.getElementById('stats-chart'),
+    tooltip: document.getElementById('stats-chart-tooltip'),
+    hiddenHint: document.getElementById('stats-chart-hidden-hint'),
     empty: document.getElementById('stats-chart-empty'),
     refresh: document.getElementById('stats-refresh'),
     clear: document.getElementById('stats-clear'),
@@ -162,83 +164,289 @@
     return series;
   }
 
-  // ---------- Canvas 折线图 ----------
-  function drawChart(stats) {
-    const canvas = el.canvas;
-    const ctx = canvas.getContext('2d');
-    const W = canvas.width, H = canvas.height;
-    const padL = 36, padR = 12, padT = 16, padB = 26;
-    ctx.clearRect(0, 0, W, H);
+  // ---------- 交互式 SVG 折线图 ----------
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const SERIES_META = {
+    total: { label: '总触发', color: '#fb7299' },
+    video: { label: '视频', color: '#00a1d6' },
+    comment: { label: '评论', color: '#ffd700' }
+  };
+  const SERIES_KEYS = ['total', 'video', 'comment'];
+  const visibleSeries = { total: true, video: true, comment: true };
+  let chartGeom = null;
 
+  function svgNode(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const k in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, k)) node.setAttribute(k, attrs[k]);
+      }
+    }
+    return node;
+  }
+
+  // 分别聚合总数/视频/评论三组桶，保证周、月粒度下也能对应上
+  function buildChartData(stats) {
     const granularity = el.granularity.value;
     const rangeDays = Number(el.range.value);
-    const series = aggregateSeries(stats.buckets || {}, granularity, rangeDays);
-    const values = series.map(s => s.value);
-    const maxVal = Math.max(1, ...values);
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
+    const totalSeries = aggregateSeries(stats.buckets || {}, granularity, rangeDays);
+    const videoSeries = aggregateSeries(stats.videoBuckets || {}, granularity, rangeDays);
+    const commentSeries = aggregateSeries(stats.commentBuckets || {}, granularity, rangeDays);
+    const videoMap = new Map(videoSeries.map(s => [s.key, s.value]));
+    const commentMap = new Map(commentSeries.map(s => [s.key, s.value]));
+    return totalSeries.map(s => ({
+      key: s.key,
+      label: s.label,
+      total: s.value,
+      video: videoMap.get(s.key) || 0,
+      comment: commentMap.get(s.key) || 0
+    }));
+  }
 
-    // 网格 + Y 轴
-    ctx.strokeStyle = '#3a3a3a';
-    ctx.fillStyle = '#888';
-    ctx.font = '10px sans-serif';
-    ctx.textAlign = 'right';
+  function formatPointTitle(item, granularity) {
+    if (!item) return '';
+    if (granularity === 'week') return item.key + ' 所在周';
+    if (granularity === 'month') {
+      const parts = String(item.key).split('-');
+      return parts.length >= 2 ? parts[0] + '年' + parts[1] + '月' : item.label;
+    }
+    const d = new Date(item.key + 'T00:00:00');
+    if (!isNaN(d.getTime())) {
+      const wd = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
+      return item.key + ' 周' + wd;
+    }
+    return item.label;
+  }
+
+  function hideChartTooltip() {
+    if (el.tooltip) el.tooltip.style.display = 'none';
+    if (chartGeom && chartGeom.hoverLayer) chartGeom.hoverLayer.style.display = 'none';
+  }
+
+  function drawChart(stats) {
+    const svg = el.chart;
+    if (!svg) return;
+    hideChartTooltip();
+
+    const svgRect = svg.getBoundingClientRect();
+    const W = Math.max(320, Math.round(svgRect.width || 900));
+    const H = Math.max(180, Math.round(svgRect.height || 300));
+    const granularity = el.granularity.value;
+    const data = buildChartData(stats);
+
+    const padL = 42, padR = 16, padT = 18, padB = 30;
+    const plotW = Math.max(10, W - padL - padR);
+    const plotH = Math.max(10, H - padT - padB);
+    const visibleKeys = SERIES_KEYS.filter(k => visibleSeries[k] !== false);
+
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+    // Y 轴范围：按当前可见折线的最大值自适应，保证刻度为整数
+    let maxVal = 0;
+    for (const item of data) {
+      for (const key of visibleKeys) {
+        if (item[key] > maxVal) maxVal = item[key];
+      }
+    }
+    const tickStep = Math.max(1, Math.ceil(maxVal / 4));
+    const yMax = tickStep * 4;
     const yTicks = 4;
+
+    const xFor = (i) => data.length <= 1 ? padL + plotW / 2 : padL + (i / (data.length - 1)) * plotW;
+    const yFor = (v) => padT + plotH - (v / yMax) * plotH;
+
+    // 网格 + Y 轴刻度
     for (let i = 0; i <= yTicks; i++) {
       const y = padT + plotH - (i / yTicks) * plotH;
-      ctx.beginPath();
-      ctx.moveTo(padL, y);
-      ctx.lineTo(W - padR, y);
-      ctx.stroke();
-      const v = Math.round((i / yTicks) * maxVal);
-      ctx.fillText(String(v), padL - 4, y + 3);
+      svg.appendChild(svgNode('line', {
+        x1: padL, y1: y, x2: W - padR, y2: y,
+        stroke: i === 0 ? '#4a4a4a' : '#333', 'stroke-width': 1
+      }));
+      const label = svgNode('text', {
+        x: padL - 8, y: y + 3.5, 'text-anchor': 'end',
+        fill: '#888', 'font-size': '11'
+      });
+      label.textContent = String(tickStep * i);
+      svg.appendChild(label);
     }
 
-    // X 轴标签（稀疏显示）
-    ctx.textAlign = 'center';
-    const step = Math.max(1, Math.ceil(series.length / 8));
-    series.forEach((s, i) => {
-      if (i % step === 0) {
-        const x = padL + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
-        ctx.fillText(s.label, x, H - 8);
-      }
+    // X 轴标签（按宽度自适应密度）
+    const maxLabels = Math.max(2, Math.floor(plotW / 72));
+    const step = Math.max(1, Math.ceil(data.length / maxLabels));
+    data.forEach((item, i) => {
+      if (i % step !== 0) return;
+      const label = svgNode('text', {
+        x: xFor(i), y: H - 9, 'text-anchor': 'middle',
+        fill: '#888', 'font-size': '11'
+      });
+      label.textContent = item.label;
+      svg.appendChild(label);
     });
 
-    // 三条折线：total / video / comment
-    const colors = { total: '#fb7299', video: '#00a1d6', comment: '#ffd700' };
-    const videoB = stats.videoBuckets || {};
-    const commentB = stats.commentBuckets || {};
-    const plotLines = [
-      { key: 'total', data: series.map(s => s.value) },
-      { key: 'video', data: series.map(s => videoB[s.key] || 0) },
-      { key: 'comment', data: series.map(s => commentB[s.key] || 0) }
-    ];
-
-    for (const line of plotLines) {
-      ctx.strokeStyle = colors[line.key];
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      series.forEach((s, i) => {
-        const x = padL + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
-        const y = padT + plotH - (line.data[i] / maxVal) * plotH;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
+    // 折线 + 数据点
+    const pointsBySeries = {};
+    for (const key of visibleKeys) {
+      const meta = SERIES_META[key];
+      const pts = data.map((item, i) => ({ x: xFor(i), y: yFor(item[key]), v: item[key] }));
+      pointsBySeries[key] = pts;
+      const d = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ' ' + p.y.toFixed(1)).join(' ');
+      svg.appendChild(svgNode('path', {
+        d: d, fill: 'none', stroke: meta.color, 'stroke-width': 2,
+        'stroke-linejoin': 'round', 'stroke-linecap': 'round'
+      }));
+      // 数据点：点多时缩小半径，避免过于密集
+      const r = data.length > 45 ? 1.5 : 2.3;
+      for (const p of pts) {
+        if (p.v <= 0) continue;
+        svg.appendChild(svgNode('circle', {
+          cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: r,
+          fill: meta.color, opacity: '0.9'
+        }));
+      }
     }
 
-    // 数据点（total 用实心点）
-    ctx.fillStyle = colors.total;
-    series.forEach((s, i) => {
-      if (s.value > 0) {
-        const x = padL + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
-        const y = padT + plotH - (s.value / maxVal) * plotH;
-        ctx.beginPath();
-        ctx.arc(x, y, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
+    // 悬停高亮层：竖向参考线 + 各可见折线的圆点
+    const hoverLayer = svgNode('g', { style: 'display:none; pointer-events:none;' });
+    const vline = svgNode('line', {
+      y1: padT, y2: padT + plotH, stroke: '#bbb',
+      'stroke-width': 1, 'stroke-dasharray': '4 4', opacity: '0.7'
+    });
+    hoverLayer.appendChild(vline);
+    const hoverDots = {};
+    for (const key of visibleKeys) {
+      const meta = SERIES_META[key];
+      const dot = svgNode('circle', {
+        r: 5, fill: meta.color, stroke: '#1f1f1f', 'stroke-width': 2
+      });
+      hoverDots[key] = dot;
+      hoverLayer.appendChild(dot);
+    }
+    svg.appendChild(hoverLayer);
+
+    // 透明命中区域，覆盖绘图区方便触发悬停
+    svg.appendChild(svgNode('rect', {
+      x: padL, y: padT, width: plotW, height: plotH,
+      fill: 'transparent', 'pointer-events': 'all'
+    }));
+
+    if (el.hiddenHint) {
+      el.hiddenHint.style.display = (visibleKeys.length === 0 && data.length > 0) ? 'block' : 'none';
+    }
+
+    chartGeom = {
+      W, H, padL, padR, padT, padB, plotW, plotH,
+      data, visibleKeys, pointsBySeries, xFor, yFor,
+      hoverLayer, vline, hoverDots, granularity, svg
+    };
+  }
+
+  function showChartHover(index, clientX, clientY) {
+    if (!chartGeom || !chartGeom.data[index]) return;
+    const g = chartGeom;
+    const item = g.data[index];
+    const x = g.xFor(index);
+    g.hoverLayer.style.display = '';
+    g.vline.setAttribute('x1', x);
+    g.vline.setAttribute('x2', x);
+    for (const key of g.visibleKeys) {
+      const dot = g.hoverDots[key];
+      if (!dot) continue;
+      dot.setAttribute('cx', x);
+      dot.setAttribute('cy', g.yFor(item[key]));
+    }
+    if (g.visibleKeys.length === 0) {
+      hideChartTooltip();
+      return;
+    }
+
+    const tip = el.tooltip;
+    if (!tip) return;
+    tip.innerHTML = '<div class="chart-tip-title">' + escapeHtml(formatPointTitle(item, g.granularity)) + '</div>' +
+      g.visibleKeys.map(key => {
+        const meta = SERIES_META[key];
+        return '<div class="chart-tip-row">' +
+          '<span class="legend-dot ' + key + '"></span>' +
+          '<span class="chart-tip-name">' + meta.label + '</span>' +
+          '<span class="chart-tip-val">' + Number(item[key] || 0).toLocaleString('zh-CN') + '</span>' +
+          '</div>';
+      }).join('');
+    tip.style.display = 'block';
+
+    const wrap = el.chart.parentElement; // .stats-chart-wrap
+    const wrapRect = wrap.getBoundingClientRect();
+    const svgRect = el.chart.getBoundingClientRect();
+    const xPx = (svgRect.left - wrapRect.left) + x * (svgRect.width / g.W);
+    const yPx = clientY - wrapRect.top;
+    const tipW = tip.offsetWidth;
+    const tipH = tip.offsetHeight;
+    let left = xPx + 14;
+    if (left + tipW > wrapRect.width - 6) left = xPx - tipW - 14;
+    left = Math.max(6, Math.min(left, wrapRect.width - tipW - 6));
+    let top = yPx - tipH / 2;
+    top = Math.max(6, Math.min(top, wrapRect.height - tipH - 6));
+    tip.style.left = Math.round(left) + 'px';
+    tip.style.top = Math.round(top) + 'px';
+  }
+
+  function onChartPointerMove(ev) {
+    if (!chartGeom || !el.chart) return;
+    const rect = el.chart.getBoundingClientRect();
+    if (!rect.width) return;
+    const x = (ev.clientX - rect.left) * (chartGeom.W / rect.width);
+    const y = (ev.clientY - rect.top) * (chartGeom.H / rect.height);
+    if (x < chartGeom.padL - 6 || x > chartGeom.padL + chartGeom.plotW + 6 ||
+        y < chartGeom.padT - 6 || y > chartGeom.padT + chartGeom.plotH + 8) {
+      hideChartTooltip();
+      return;
+    }
+    const n = chartGeom.data.length;
+    if (n === 0) return;
+    let idx = n === 1 ? 0 : Math.round(((x - chartGeom.padL) / chartGeom.plotW) * (n - 1));
+    idx = Math.max(0, Math.min(n - 1, idx));
+    showChartHover(idx, ev.clientX, ev.clientY);
+  }
+
+  function syncLegendState() {
+    document.querySelectorAll('.stats-chart-legend .legend-item').forEach(btn => {
+      const on = visibleSeries[btn.dataset.series] !== false;
+      btn.classList.toggle('active', on);
+      btn.classList.toggle('inactive', !on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
   }
+
+  function bindChartEvents() {
+    if (el.chart) {
+      el.chart.addEventListener('pointermove', onChartPointerMove);
+      el.chart.addEventListener('pointerleave', hideChartTooltip);
+    }
+    document.querySelectorAll('.stats-chart-legend .legend-item').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.series;
+        if (!key || !(key in visibleSeries)) return;
+        visibleSeries[key] = visibleSeries[key] === false;
+        syncLegendState();
+        hideChartTooltip();
+        if (currentStats) drawChart(currentStats);
+      });
+    });
+    syncLegendState();
+
+    if (window.ResizeObserver && el.chart) {
+      let raf = null;
+      const ro = new ResizeObserver(() => {
+        if (!currentStats || currentStats.total <= 0 || !el.chart || el.chart.style.display === 'none') return;
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          raf = null;
+          if (currentStats && currentStats.total > 0) drawChart(currentStats);
+        });
+      });
+      ro.observe(el.chart.parentElement || el.chart);
+    }
+  }
+  bindChartEvents();
 
   // ---------- 主渲染 ----------
   async function render() {
@@ -253,10 +461,12 @@
 
       const hasData = stats.total > 0;
       if (!hasData) {
-        el.canvas.style.display = 'none';
+        hideChartTooltip();
+        if (el.chart) el.chart.style.display = 'none';
+        if (el.hiddenHint) el.hiddenHint.style.display = 'none';
         el.empty.style.display = 'block';
       } else {
-        el.canvas.style.display = 'block';
+        if (el.chart) el.chart.style.display = 'block';
         el.empty.style.display = 'none';
         drawChart(stats);
       }

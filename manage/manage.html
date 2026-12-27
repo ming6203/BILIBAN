@@ -67,10 +67,16 @@
             <option value="30" selected>近 30 天</option>
             <option value="90">近 90 天</option>
           </select>
-          <span class="stats-chart-legend"><span class="legend-dot total"></span>总触发 <span class="legend-dot video"></span>视频 <span class="legend-dot comment"></span>评论</span>
+          <div class="stats-chart-legend" id="stats-chart-legend" role="group" aria-label="点击切换折线显示">
+            <button type="button" class="legend-item active" data-series="total" aria-pressed="true" title="点击隐藏/显示总触发折线"><span class="legend-dot total"></span>总触发</button>
+            <button type="button" class="legend-item active" data-series="video" aria-pressed="true" title="点击隐藏/显示视频折线"><span class="legend-dot video"></span>视频</button>
+            <button type="button" class="legend-item active" data-series="comment" aria-pressed="true" title="点击隐藏/显示评论折线"><span class="legend-dot comment"></span>评论</button>
+          </div>
         </div>
         <div class="stats-chart-wrap">
-          <canvas id="stats-chart" width="900" height="300"></canvas>
+          <svg id="stats-chart" class="stats-chart-svg" role="img" aria-label="触发频率折线图"></svg>
+          <div class="stats-chart-tooltip" id="stats-chart-tooltip"></div>
+          <div class="stats-chart-hidden-hint" id="stats-chart-hidden-hint" style="display:none">已隐藏全部折线 · 点击上方图例重新显示</div>
           <div class="stats-chart-empty" id="stats-chart-empty" style="display:none">暂无数据，触发屏蔽后这里会显示频率曲线</div>
         </div>
       </div>
