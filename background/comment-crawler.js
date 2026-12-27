@@ -698,7 +698,8 @@ const Crawler = {
         next = page.next;
         state.progress = {
           pages: pagesFetched,
-          comments: state.progress.comments + page.replies.length,
+          // 评论总数 = 主楼 + 楼中楼（analysis.all 已按 rpid 对楼中楼去重）
+          comments: state.analysis.all.total,
           next: next,
           isEnd: page.isEnd
         };

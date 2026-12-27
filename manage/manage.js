@@ -67,8 +67,6 @@ const scanAnalyzeHint = document.getElementById('scan-analyze-hint');
 const scanAnalysis = document.getElementById('scan-analysis');
 
 // ==================== 状态 ====================
-let draggedCard = null;
-let draggedGroupId = null;
 
 const scanViewState = {
   search: '',              // 评论搜索关键词
@@ -166,7 +164,20 @@ async function render() {
       groupsByChunk.get(chunkId).push(group);
     }
 
-    for (const [chunkId, chunkGroups] of groupsByChunk) {
+    // 渲染顺序：未分组固定在最前；其余分块按 chunks 存储顺序排列（可拖拽调整）
+    const orderedChunkIds = [];
+    if ((groupsByChunk.get(null) || []).length > 0) orderedChunkIds.push(null);
+    for (const c of chunks) {
+      const list = groupsByChunk.get(c.id);
+      if (list && list.length > 0 && !orderedChunkIds.includes(c.id)) orderedChunkIds.push(c.id);
+    }
+    // 兜底：分组引用了已不存在的 chunkId 时仍渲染出来，避免分组丢失
+    for (const [cid, list] of groupsByChunk) {
+      if (cid !== null && list.length > 0 && !orderedChunkIds.includes(cid)) orderedChunkIds.push(cid);
+    }
+
+    for (const chunkId of orderedChunkIds) {
+      const chunkGroups = groupsByChunk.get(chunkId) || [];
       if (chunkGroups.length === 0) continue;
 
       const chunk = chunkId ? chunks.find(c => c.id === chunkId) : null;
@@ -182,12 +193,18 @@ async function render() {
       chunkHeader.className = 'chunk-group-header' + (isExpanded ? ' expanded' : '');
       chunkHeader.innerHTML = `
         <div class="chunk-group-left">
+          ${chunk ? `<div class="chunk-drag-handle" title="拖拽调整分块顺序">
+            <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+              <path d="M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/>
+            </svg>
+          </div>` : ''}
           <span class="chunk-group-expand">▶</span>
           <span class="chunk-group-name">${escapeHtml(chunkName)}</span>
           <span class="chunk-group-count">${chunkGroups.length} 个分组</span>
         </div>`;
 
-      chunkHeader.addEventListener('click', async () => {
+      chunkHeader.addEventListener('click', async (e) => {
+        if (e.target.closest('.chunk-drag-handle')) return;
         const nowExpanded = !chunkHeader.classList.contains('expanded');
         chunkHeader.classList.toggle('expanded', nowExpanded);
         await BilibanStorage.setChunkExpandState(stateKey, nowExpanded);
@@ -345,68 +362,256 @@ function bindEvents() {
   bindDragEvents();
 }
 
-// ==================== 拖拽排序 ====================
+// ==================== 拖拽排序（分组 / 分块） ====================
 
 function bindDragEvents() {
-  document.querySelectorAll('.drag-handle').forEach(handle => {
-    handle.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+  document.querySelectorAll('.group-card .drag-handle').forEach(handle => bindGroupDrag(handle));
+  document.querySelectorAll('.chunk-drag-handle').forEach(handle => bindChunkDrag(handle));
+}
 
-      const card = handle.closest('.group-card');
-      draggedCard = card;
-      draggedGroupId = handle.dataset.groupId;
+// 生成跟随鼠标的虚影副本
+function makeDragGhost(sourceEl, width, opts = {}) {
+  const ghost = sourceEl.cloneNode(true);
+  ghost.classList.remove('drag-source-hidden', 'dragging');
+  ghost.classList.add('drag-ghost');
+  if (opts.stripBody) {
+    ghost.querySelectorAll('.chunk-group-body, .group-body').forEach(el => el.remove());
+  }
+  ghost.style.width = width + 'px';
+  ghost.style.margin = '0';
+  ghost.style.left = '0';
+  ghost.style.top = '0';
+  document.body.appendChild(ghost);
+  return ghost;
+}
 
-      card.classList.add('dragging');
+function moveDragGhost(ghost, x, y) {
+  if (ghost) ghost.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+}
 
-      const onMouseMove = (moveEvent) => {
-        const targetCard = findTargetCard(moveEvent.clientX, moveEvent.clientY);
-        document.querySelectorAll('.group-card.drag-over').forEach(c => c.classList.remove('drag-over'));
-        if (targetCard && targetCard !== draggedCard) targetCard.classList.add('drag-over');
-      };
+// 生成占位空位，用于预览落点
+function makeDragPlaceholder(className, height) {
+  const ph = document.createElement('div');
+  ph.className = 'drag-placeholder ' + className;
+  ph.style.height = Math.max(24, Math.round(height)) + 'px';
+  return ph;
+}
 
-      const onMouseUp = async (upEvent) => {
-        document.removeEventListener('mousemove', onMouseMove);
-        document.removeEventListener('mouseup', onMouseUp);
+function bindGroupDrag(handle) {
+  handle.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
 
-        const targetCard = findTargetCard(upEvent.clientX, upEvent.clientY);
+    const card = handle.closest('.group-card');
+    if (!card) return;
+    const container = card.parentElement; // .chunk-group-body
+    if (!container) return;
+    const groupId = card.dataset.groupId;
+    const baseRect = card.getBoundingClientRect();
+    const offsetX = e.clientX - baseRect.left;
+    const offsetY = e.clientY - baseRect.top;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const originalOrder = Array.from(container.children)
+      .filter(el => el.classList.contains('group-card'))
+      .map(el => el.dataset.groupId);
 
-        if (targetCard && targetCard !== draggedCard) {
-          const targetGroupId = targetCard.dataset.groupId;
-          const groups = await BilibanStorage.getGroups();
-          const groupIds = groups.map(g => g.id);
-          const fromIndex = groupIds.indexOf(draggedGroupId);
-          const toIndex = groupIds.indexOf(targetGroupId);
+    let started = false;
+    let ghost = null;
+    let placeholder = null;
 
-          if (fromIndex !== -1 && toIndex !== -1) {
-            const [movedGroup] = groupIds.splice(fromIndex, 1);
-            groupIds.splice(toIndex, 0, movedGroup);
-            await BilibanStorage.reorderGroups(groupIds);
-            render();
-            showToast('✅ 分组顺序已更新');
-          }
-        }
+    const updatePlaceholder = (clientY) => {
+      const cards = Array.from(container.children)
+        .filter(el => el.classList.contains('group-card') && el !== card);
+      let target = null;
+      for (const c of cards) {
+        const r = c.getBoundingClientRect();
+        if (clientY < r.top + r.height / 2) { target = c; break; }
+      }
+      if (target) container.insertBefore(placeholder, target);
+      else container.appendChild(placeholder);
+    };
 
-        document.querySelectorAll('.group-card').forEach(c => c.classList.remove('dragging', 'drag-over'));
-        draggedCard = null;
-        draggedGroupId = null;
-      };
+    const cleanup = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      document.removeEventListener('keydown', onKey);
+      document.body.classList.remove('drag-in-progress');
+      if (ghost) { ghost.remove(); ghost = null; }
+      if (placeholder) { placeholder.remove(); placeholder = null; }
+      card.classList.remove('drag-source-hidden');
+    };
 
-      document.addEventListener('mousemove', onMouseMove);
-      document.addEventListener('mouseup', onMouseUp);
-    });
+    const onMove = (ev) => {
+      if (!started) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
+        started = true;
+        document.body.classList.add('drag-in-progress');
+        ghost = makeDragGhost(card, baseRect.width);
+        placeholder = makeDragPlaceholder('group-drag-placeholder', baseRect.height);
+        card.classList.add('drag-source-hidden');
+        container.insertBefore(placeholder, card);
+      }
+      moveDragGhost(ghost, ev.clientX - offsetX, ev.clientY - offsetY);
+      updatePlaceholder(ev.clientY);
+    };
+
+    const onUp = async () => {
+      if (!started) { cleanup(); return; }
+      // 读取包含占位空位后的新顺序（仅限当前分块内）
+      const newOrder = [];
+      for (const child of Array.from(container.children)) {
+        if (child === placeholder) newOrder.push(groupId);
+        else if (child.classList.contains('group-card') && child !== card) newOrder.push(child.dataset.groupId);
+      }
+      cleanup();
+      if (newOrder.join('|') !== originalOrder.join('|')) {
+        const chunkKey = container.closest('.chunk-group-container')?.dataset.chunkId || '_ungrouped';
+        await persistGroupOrder(chunkKey, newOrder);
+        render();
+        showToast('✅ 分组顺序已更新');
+      }
+    };
+
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') cleanup();
+    };
+
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    document.addEventListener('keydown', onKey);
   });
 }
 
-function findTargetCard(x, y) {
-  const cards = document.querySelectorAll('.group-card');
-  for (const card of cards) {
-    const rect = card.getBoundingClientRect();
-    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-      return card;
+function bindChunkDrag(handle) {
+  handle.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const container = handle.closest('.chunk-group-container');
+    if (!container) return;
+    const root = container.parentElement;
+    const chunkId = container.dataset.chunkId;
+    if (!chunkId || chunkId === '_ungrouped') return;
+    const headerEl = handle.closest('.chunk-group-header') || container;
+    const containerRect = container.getBoundingClientRect();
+    const headerRect = headerEl.getBoundingClientRect();
+    const offsetX = e.clientX - containerRect.left;
+    const offsetY = e.clientY - headerRect.top;
+    const startX = e.clientX;
+    const startY = e.clientY;
+
+    const isDraggableContainer = (el) =>
+      el.classList.contains('chunk-group-container') && el.dataset.chunkId !== '_ungrouped';
+    const getOthers = () => Array.from(root.children)
+      .filter(el => isDraggableContainer(el) && el !== container);
+    const originalOrder = Array.from(root.children)
+      .filter(isDraggableContainer)
+      .map(el => el.dataset.chunkId);
+
+    let started = false;
+    let ghost = null;
+    let placeholder = null;
+
+    const updatePlaceholder = (clientY) => {
+      const others = getOthers();
+      let target = null;
+      for (const c of others) {
+        const r = c.getBoundingClientRect();
+        if (clientY < r.top + r.height / 2) { target = c; break; }
+      }
+      if (target) {
+        root.insertBefore(placeholder, target);
+      } else {
+        const last = others[others.length - 1];
+        if (last && last.parentElement === root) root.insertBefore(placeholder, last.nextSibling);
+        else root.appendChild(placeholder);
+      }
+    };
+
+    const cleanup = () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      document.removeEventListener('keydown', onKey);
+      document.body.classList.remove('drag-in-progress');
+      if (ghost) { ghost.remove(); ghost = null; }
+      if (placeholder) { placeholder.remove(); placeholder = null; }
+      container.classList.remove('drag-source-hidden');
+    };
+
+    const onMove = (ev) => {
+      if (!started) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
+        started = true;
+        document.body.classList.add('drag-in-progress');
+        // 分块虚影只保留标题栏，避免展开状态下跟随鼠标的阴影过大
+        ghost = makeDragGhost(container, containerRect.width, { stripBody: true });
+        placeholder = makeDragPlaceholder('chunk-drag-placeholder', containerRect.height);
+        container.classList.add('drag-source-hidden');
+        root.insertBefore(placeholder, container);
+      }
+      moveDragGhost(ghost, ev.clientX - offsetX, ev.clientY - offsetY);
+      updatePlaceholder(ev.clientY);
+    };
+
+    const onUp = async () => {
+      if (!started) { cleanup(); return; }
+      const newOrder = [];
+      for (const child of Array.from(root.children)) {
+        if (child === placeholder) newOrder.push(chunkId);
+        else if (isDraggableContainer(child) && child !== container) newOrder.push(child.dataset.chunkId);
+      }
+      cleanup();
+      if (newOrder.join('|') !== originalOrder.join('|')) {
+        await persistChunkOrder(newOrder);
+        render();
+        showToast('✅ 分块顺序已更新');
+      }
+    };
+
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') cleanup();
+    };
+
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    document.addEventListener('keydown', onKey);
+  });
+}
+
+// 只调整指定分块内分组的相对顺序，保留全局数组里其它分块的分组位置
+async function persistGroupOrder(chunkKey, newOrder) {
+  const groups = await BilibanStorage.getGroups();
+  const groupMap = new Map(groups.map(g => [g.id, g]));
+  const belongs = (g) => chunkKey === '_ungrouped' ? !g.chunkId : g.chunkId === chunkKey;
+  const result = groups.slice();
+  let k = 0;
+  for (let i = 0; i < groups.length; i++) {
+    if (belongs(groups[i])) {
+      const next = groupMap.get(newOrder[k++]);
+      if (next) result[i] = next;
     }
   }
-  return null;
+  await BilibanStorage.reorderGroups(result.map(g => g.id));
+}
+
+// 调整可见分块顺序，同时保留未渲染（空）分块在 chunks 数组中的位置
+async function persistChunkOrder(newOrder) {
+  const chunks = await BilibanStorage.getChunks();
+  const chunkMap = new Map(chunks.map(c => [c.id, c]));
+  const visibleIds = newOrder.filter(id => chunkMap.has(id));
+  const visibleSet = new Set(visibleIds);
+  const result = chunks.slice();
+  let k = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    if (visibleSet.has(chunks[i].id)) {
+      const next = chunkMap.get(visibleIds[k++]);
+      if (next) result[i] = next;
+    }
+  }
+  await BilibanStorage.reorderChunks(result.map(c => c.id));
 }
 
 // ==================== 分块管理 ====================
@@ -674,6 +879,32 @@ function readCacheMax() {
   return isNaN(v) || v < 0 ? 10 : v;
 }
 
+// 统计楼中楼数量（按 rpid 去重，兼容内嵌回复与展开结果重复的情况）
+function countUniqueSubReplies(threads) {
+  const seen = new Set();
+  let n = 0;
+  (threads || []).forEach(t => {
+    (t.replies || []).forEach(r => {
+      const id = r && r.rpid;
+      if (id != null && id !== '') {
+        if (seen.has(id)) return;
+        seen.add(id);
+      }
+      n++;
+    });
+  });
+  return n;
+}
+
+// 评论总数 = 主楼 + 楼中楼（优先取分析聚合 all 中已去重的总数，兼容旧缓存/旧状态）
+function getTotalCommentCount(source) {
+  if (!source) return 0;
+  const allTotal = source.analysis && source.analysis.all && source.analysis.all.total;
+  if (typeof allTotal === 'number' && allTotal > 0) return allTotal;
+  const main = (source.progress && source.progress.comments) || source.comments || 0;
+  return main + countUniqueSubReplies(source.threads);
+}
+
 // 扫描完成/停止时自动写入缓存：同视频覆盖，新视频新增，满向 LRU 顶替
 async function addScanToCache(state) {
   try {
@@ -681,7 +912,7 @@ async function addScanToCache(state) {
     if (max === 0) return;
     const v = state.video;
     if (!v || !v.bvid) return;
-    const comments = (state.progress && state.progress.comments) || 0;
+    const comments = getTotalCommentCount(state);
     const entry = {
       id: v.bvid || String(v.aid || ''),
       video: { bvid: v.bvid, aid: v.aid, title: v.title || '', ownerName: v.ownerName || '', url: v.url || '' },
@@ -722,7 +953,7 @@ function renderCacheSelect() {
       const opt = document.createElement('option');
       opt.value = e.id;
       const d = new Date(e.createdAt || 0);
-      opt.textContent = (e.favorite ? '⭐ ' : '') + (e.video.bvid || '') + ' · ' + (e.video.title || '未命名') + ' · ' + (e.comments || 0) + '评论 · ' +
+      opt.textContent = (e.favorite ? '⭐ ' : '') + (e.video.bvid || '') + ' · ' + (e.video.title || '未命名') + ' · ' + getTotalCommentCount(e) + '评论 · ' +
         (d.getMonth() + 1) + '-' + d.getDate() + ' ' + d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0');
       sel.appendChild(opt);
     });
@@ -733,10 +964,28 @@ function renderCacheSelect() {
   });
 }
 
+// 缓存记录对应的扫描入口链接（优先用当时扫描的视频链接，兼容旧缓存只有 bvid/aid 的情况）
+function getCacheVideoRef(entry) {
+  const v = entry && entry.video;
+  if (!v) return '';
+  return v.url || (v.bvid ? 'https://www.bilibili.com/video/' + v.bvid : '') || (v.aid ? 'av' + v.aid : '');
+}
+
+// 切换缓存时同步扫描入口，方便加载缓存后直接开始扫描补充新评论
+async function syncScanInputFromCache(id) {
+  if (!id) return;
+  const entries = await readCache();
+  const entry = entries.find(e => e.id === id);
+  const ref = getCacheVideoRef(entry);
+  if (ref) scanVideoInput.value = ref;
+}
+
 async function loadCacheEntry(id) {
   const entries = await readCache();
   const entry = entries.find(e => e.id === id);
   if (!entry) { showToast('缓存不存在'); return; }
+  const scanRef = getCacheVideoRef(entry);
+  if (scanRef) scanVideoInput.value = scanRef;
   scanViewState.results = entry.results || [];
   scanViewState.threads = entry.threads || [];
   scanViewState.analysis = entry.analysis || null;
@@ -755,7 +1004,7 @@ async function loadCacheEntry(id) {
   scanVideoInfo.innerHTML = '<div class="video-title">' + escapeHtml(entry.video.title || '未命名视频') + '</div>' +
     (entry.video.ownerName ? escapeHtml(entry.video.ownerName) + ' · ' : '') +
     '<a href="' + escapeHtml(entry.video.url) + '" target="_blank" style="color:#fb7299">' + escapeHtml(entry.video.bvid || entry.video.aid) + '</a>';
-  scanProgressText.textContent = '已从缓存加载：' + (entry.comments || 0) + ' 条评论·' + scanViewState.results.length + ' 位用户' +
+  scanProgressText.textContent = '已从缓存加载：' + getTotalCommentCount(entry) + ' 条评论·' + scanViewState.results.length + ' 位用户' +
     (entry.timeRangeText ? ' · 时间范围 ' + entry.timeRangeText : '');
   scanNote.textContent = '';
   renderScanResults();
@@ -798,7 +1047,10 @@ cacheMax.addEventListener('change', saveScanSettings);
 cacheLoad.addEventListener('click', () => { const id = cacheSelect.value; if (id) loadCacheEntry(id); });
 cacheDel.addEventListener('click', async () => { const id = cacheSelect.value; if (id) await delCacheEntry(id); });
 cacheFav.addEventListener('click', () => { const id = cacheSelect.value; if (id) favoriteCache(id); });
-cacheSelect.addEventListener('change', updateCacheFavBtn);
+cacheSelect.addEventListener('change', () => {
+  updateCacheFavBtn();
+  syncScanInputFromCache(cacheSelect.value);
+});
 renderCacheSelect();
 
 function readMaxPages() {
@@ -1040,17 +1292,18 @@ function applyScanState(state) {
   // 全量模式只显示实际页数（不显示 x/10）；有限模式显示 x/y
   const pageLabel = unlimited ? `${p.pages} 页` : `${p.pages}/${maxPages} 页`;
   const rangeNote = state.timeRangeText ? ` · 时间范围 ${state.timeRangeText}` : '';
+  const totalComments = getTotalCommentCount(state);
 
   if (state.status === 'running') {
-    scanProgressText.textContent = `已抓取 ${pageLabel} · ${p.comments} 条评论 · ${scanViewState.results.length} 位用户${rangeNote}`;
+    scanProgressText.textContent = `已抓取 ${pageLabel} · ${totalComments} 条评论 · ${scanViewState.results.length} 位用户${rangeNote}`;
     scanNote.textContent = state.note || '';
   } else if (state.status === 'done') {
-    scanProgressText.textContent = `完成：共 ${pageLabel} · ${p.comments} 条评论 · ${scanViewState.results.length} 位用户${rangeNote}`;
+    scanProgressText.textContent = `完成：共 ${pageLabel} · ${totalComments} 条评论 · ${scanViewState.results.length} 位用户${rangeNote}`;
     scanNote.textContent = state.note || '';
     scanStop.disabled = true;
     scanStart.disabled = false;
   } else if (state.status === 'stopped') {
-    scanProgressText.textContent = `已停止：抓到 ${pageLabel} · ${p.comments} 条评论`;
+    scanProgressText.textContent = `已停止：抓到 ${pageLabel} · ${totalComments} 条评论`;
     scanNote.textContent = state.note || '';
     scanStop.disabled = true;
     scanStart.disabled = false;

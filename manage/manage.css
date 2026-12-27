@@ -112,6 +112,9 @@ body {
 .chunk-group-header:hover { background: #3d3d3d; }
 
 .chunk-group-left { display: flex; align-items: center; gap: 8px; }
+.chunk-drag-handle { cursor: grab; color: #666; display: flex; align-items: center; margin-right: -2px; }
+.chunk-drag-handle svg { width: 16px; height: 16px; fill: #666; }
+.chunk-drag-handle:hover svg { fill: #fb7299; }
 .chunk-group-expand { font-size: 10px; color: #888; transition: transform 0.2s; }
 .chunk-group-header.expanded .chunk-group-expand { transform: rotate(90deg); }
 .chunk-group-name { font-size: 14px; font-weight: 600; color: #fb7299; }
@@ -125,8 +128,24 @@ body {
   background: #363636; border: 1px solid #4a4a4a; border-radius: 8px;
   margin-bottom: 8px; transition: border-color 0.2s;
 }
-.group-card.drag-over { border-color: #fb7299; }
+/* 拖拽时的虚影、占位空位与隐藏源元素 */
 .group-card.dragging { opacity: 0.6; }
+.drag-source-hidden { display: none !important; }
+.drag-ghost {
+  position: fixed; z-index: 10000; pointer-events: none;
+  opacity: 0.92; border-color: #fb7299 !important; border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(251, 114, 153, 0.35);
+  overflow: hidden; will-change: transform;
+}
+.drag-placeholder {
+  border: 1.5px dashed rgba(251, 114, 153, 0.75);
+  background: rgba(251, 114, 153, 0.08);
+  box-sizing: border-box; pointer-events: none;
+}
+.group-drag-placeholder { border-radius: 8px; margin-bottom: 8px; }
+.chunk-drag-placeholder { border-radius: 8px; margin-bottom: 14px; }
+body.drag-in-progress { user-select: none; -webkit-user-select: none; }
+body.drag-in-progress * { cursor: grabbing !important; }
 
 .group-header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; cursor: pointer; }
 
